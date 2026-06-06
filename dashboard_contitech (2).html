@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>ContiTech — Controle de Produção</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;600;700;800;900&display=swap" rel="stylesheet"/>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;}
+  html,body{background:#F2F2F0;font-family:'Barlow Condensed','Arial Narrow',Arial,sans-serif;color:#1C1C1C;font-size:13px;}
+  .inp{border:1px solid #d1d5db;border-radius:4px;padding:3px 6px;font-size:11px;font-family:inherit;color:#1C1C1C;background:#fff;text-align:right;width:80px;outline:none;}
+  .inp:focus{border-color:#F5C800;}
+  .btn-mode{padding:5px 13px;font-family:inherit;font-weight:800;font-size:10px;letter-spacing:0.06em;cursor:pointer;border:2px solid;border-radius:4px;transition:all 0.15s;}
+  .btn-period{padding:2px 7px;font-size:9px;font-weight:700;cursor:pointer;border-radius:3px;font-family:inherit;transition:all 0.1s;}
+  table{border-collapse:collapse;}
+  ::-webkit-scrollbar{height:4px;width:4px;}
+  ::-webkit-scrollbar-track{background:#f1f1f1;}
+  ::-webkit-scrollbar-thumb{background:#ccc;border-radius:2px;}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+const Y="#F5C800",BK="#1C1C1C",WH="#ffffff",LG="#F2F2F0";
+const GN="#16a34a",RD="#dc2626",OR="#d97706";
+const GREEN_H="#14532d";
+const BLUE_H="#1e3a5f";
+const MONTH_NAMES={"06":"Jun","07":"Jul","08":"Ago","09":"Set","10":"Out","11":"Nov","12":"Dez"};
+const CONF_NAMES=Array.from({length:8},(_,i)=>`Confecção ${i+1}`);
+const AC_NAMES=["AC 1 e 2","AC 3 e 4","AC 6 e 7","AC 8 e 9","AC 10 e 11","AC 12 e 13","AC 14 e 15","AC 16"];
+const ALL_SETORES=[...CONF_NAMES,...AC_NAMES];
+
+function genDates(){
+  const days=[],weekMap={},monthMap={};
+  let d=new Date(2026,5,1);
+  const end=new Date(2026,11,31);
+  while(d<=end){
+    const iso=d.toISOString().slice(0,10);
+    days.push(iso);
+    const thu=new Date(d);thu.setDate(d.getDate()-((d.getDay()+6)%7)+3);
+    const jan4=new Date(thu.getFullYear(),0,4);
+    const wkNum=1+Math.round(((thu-jan4)/86400000-3+((jan4.getDay()+6)%7))/7);
+    const wkKey=`${thu.getFullYear()}-W${String(wkNum).padStart(2,"0")}`;
+    (weekMap[wkKey]=weekMap[wkKey]||[]).push(iso);
+    const mkKey=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`;
+    (monthMap[mkKey]=monthMap[mkKey]||[]).push(iso);
+    d.setDate(d.getDate()+1);
+  }
+  return{days,weekMap,monthMap,weeks:Object.keys(weekMap).sort(),months:Object.keys(monthMap).sort()};
+}
+const DATES=genDates();
+
+function emptyData(){
+  const o={};
+  ALL_SETORES.forEach(s=>{o[s]={};DATES.days.forEach(d=>{o[s][d]={plan:"",real:""};});});
+  return o;
+}
+
+// Persistência localStorage
+function saveData(){try{localStorage.setItem("contitech_data",JSON.stringify(DATA));}catch(e){}}
+function loadData(){try{const s=localStorage.getItem("contitech_data");if(s)return JSON.parse(s);}catch(e){}return emptyData();}
+
+let DATA=loadData();
+let viewMode="dia",activeTab="tabela",selDia=DATES.days[0],selWeek=DATES.weeks[0],selMonth=DATES.months[0];
+
+const n=v=>(v===""||v==null)?0:Math.max(Number(v),0);
+const fmt=v=>n(v)===0?"—":n(v).toLocaleString("pt-BR");
+const fp=v=>(v===null||isNaN(v))?"—":`${(v*100).toFixed(1)}%`;
+const pC=v=>{if(v===null||isNaN(v))return"#9ca3af";if(v>=1)return GN;if(v>=0.8)return OR;return RD;};
+const pBg=v=>{if(v===null||isNaN(v))return"transparent";if(v>=1)return"#dcfce7";if(v>=0.8)return"#fef3c7";return"#fee2e2";};
+
+function dayLabel(iso){const[,m,d]=iso.split("-");return`${d}/${m}`;}
+function weekLabel(wk){const days=DATES.weekMap[wk];if(!days||!days.length)return wk;return`${dayLabel(days[0])}–${dayLabel(days[days.length-1])}`;}
+function monthLabel(mk){const m=mk.split("-")[1];return MONTH_NAMES[m]||mk;}
+function getNow(){return new Date().toLocaleString("pt-BR",{day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit"});}
+
+function getActiveDays(){
+  if(viewMode==="dia")return[selDia];
+  if(viewMode==="semana")return DATES.weekMap[selWeek]||[];
+  return DATES.monthMap[selMonth]||[];
+}
+function getSetorTotals(activeDays){
+  return ALL_SETORES.map(s=>{
+    let plan=0,real=0;
+    activeDays.forEach(d=>{plan+=n(DATA[s]?.[d]?.plan);real+=n(DATA[s]?.[d]?.real);});
+    return{nome:s,plan,real,pct:plan>0?real/plan:null,isConf:CONF_NAMES.includes(s)};
+  });
+}
+
+function gaugeHTML(pct,size=120){
+  const v=pct===null||isNaN(pct)?0:Math.min(pct,1.5);
+  const ang=v/1.5*180;
+  const r=50,cx=70,cy=68;
+  function toXY(deg){const rad=(deg-180)*Math.PI/180;return[cx+r*Math.cos(rad),cy+r*Math.sin(rad)];}
+  const[ex,ey]=toXY(ang);
+  const large=ang>180?1:0;
+  const color=pC(pct);
+  const arcPath=pct!==null&&!isNaN(pct)&&pct>0
+    ?`<path d="M ${cx-r} ${cy} A ${r} ${r} 0 ${large} 1 ${ex} ${ey}" fill="none" stroke="${color}" stroke-width="10" stroke-linecap="round"/>`:"";
+  return`<svg width="${size}" height="${size*0.7}" viewBox="0 0 140 98">
+    <path d="M ${cx-r} ${cy} A ${r} ${r} 0 0 1 ${cx+r} ${cy}" fill="none" stroke="#e5e7eb" stroke-width="10" stroke-linecap="round"/>
+    ${arcPath}
+    <text x="${cx}" y="${cy-6}" text-anchor="middle" font-size="18" font-weight="900" fill="${color}" font-family="'Barlow Condensed',Arial,sans-serif">${fp(pct)}</text>
+    <text x="${cx-r+2}" y="${cy+13}" font-size="8" fill="#9ca3af" font-family="inherit">0%</text>
+    <text x="${cx+r-2}" y="${cy+13}" font-size="8" fill="#9ca3af" text-anchor="end" font-family="inherit">150%</text>
+  </svg>`;
+}
+
+function periodPickerHTML(){
+  if(viewMode==="dia"){
+    return DATES.days.map(d=>
+      `<button class="btn-period" onclick="setPeriod('dia','${d}')" style="border:1px solid ${selDia===d?Y:"#e5e7eb"};background:${selDia===d?Y:"transparent"};color:${selDia===d?BK:"#6b7280"}">${dayLabel(d)}</button>`
+    ).join("");
+  }
+  if(viewMode==="semana"){
+    return DATES.weeks.map(wk=>
+      `<button class="btn-period" onclick="setPeriod('semana','${wk}')" style="border:1px solid ${selWeek===wk?Y:"#e5e7eb"};background:${selWeek===wk?Y:"transparent"};color:${selWeek===wk?BK:"#6b7280"};padding:2px 8px">${weekLabel(wk)}</button>`
+    ).join("");
+  }
+  return DATES.months.map(mk=>
+    `<button class="btn-period" onclick="setPeriod('mes','${mk}')" style="border:2px solid ${selMonth===mk?Y:"#e5e7eb"};background:${selMonth===mk?Y:"transparent"};color:${selMonth===mk?BK:"#6b7280"};padding:5px 16px;font-size:11px;border-radius:4px">${monthLabel(mk)}</button>`
+  ).join("");
+}
+
+function tableGroupHTML(setores,bgH,title,activeDays,periodoLabel){
+  const thS=`background:${bgH};color:${Y};font-size:9px;font-weight:800;letter-spacing:0.07em;padding:7px 8px;text-align:center;border-right:1px solid #333;white-space:nowrap`;
+  const rows=setores.map((s,i)=>{
+    const alt=i%2===1;
+    const bg=alt?"#f9fafb":WH;
+    const dayD=(viewMode==="dia"&&DATA[s.nome])?DATA[s.nome][selDia]||{}:{};
+    const planCell=viewMode==="dia"
+      ?`<input class="inp" type="number" value="${dayD.plan||""}" placeholder="0" onchange="updateData('${s.nome}','${selDia}','plan',this.value)" min="0"/>`
+      :`<span style="font-weight:700">${fmt(s.plan)}</span>`;
+    const realCell=viewMode==="dia"
+      ?`<input class="inp" type="number" value="${dayD.real||""}" placeholder="0" onchange="updateData('${s.nome}','${selDia}','real',this.value)" min="0"/>`
+      :`<span style="font-weight:700;color:${pC(s.pct)}">${fmt(s.real)}</span>`;
+    const barW=s.pct===null?0:Math.min(s.pct*100,100);
+    return`<tr>
+      <td style="padding:5px 8px 5px 12px;font-size:11px;font-weight:700;background:${bg};border-bottom:1px solid #ebebeb;text-align:left">
+        <span style="display:inline-block;width:18px;height:18px;background:${Y};border-radius:3px;text-align:center;line-height:18px;font-size:10px;font-weight:900;margin-right:6px;color:${BK}">${i+1}</span>${s.nome}
+      </td>
+      <td style="padding:5px 8px;font-size:11px;background:${bg};border-right:1px solid #ebebeb;border-bottom:1px solid #ebebeb;text-align:center">${planCell}</td>
+      <td style="padding:5px 8px;font-size:11px;background:${bg};border-right:1px solid #ebebeb;border-bottom:1px solid #ebebeb;text-align:center">${realCell}</td>
+      <td style="padding:5px 8px;font-size:13px;font-weight:900;background:${pBg(s.pct)};border-right:1px solid #ebebeb;border-bottom:1px solid #ebebeb;text-align:center;color:${pC(s.pct)}">${fp(s.pct)}</td>
+      <td style="padding:5px 12px 5px 8px;background:${bg};border-bottom:1px solid #ebebeb;min-width:140px">
+        <div style="height:8px;background:#f3f4f6;border-radius:4px;overflow:hidden">
+          <div style="width:${barW}%;height:100%;background:${pC(s.pct)};border-radius:4px;transition:width .4s"></div>
+        </div>
+      </td>
+    </tr>`;
+  }).join("");
+  return`<div style="background:${WH};border:1px solid #e5e7eb;border-radius:8px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,0.06)">
+    <div style="background:${bgH};padding:8px 16px;display:flex;align-items:center;justify-content:space-between">
+      <span style="font-size:13px;font-weight:900;color:${Y};letter-spacing:0.06em">${title}</span>
+      <span style="font-size:10px;color:#aaa">Período: <b style="color:${Y}">${periodoLabel}</b> · ${activeDays.length} ${activeDays.length===1?"dia":"dias"}</span>
+    </div>
+    <div style="overflow-x:auto">
+      <table style="width:100%;min-width:520px">
+        <thead><tr>
+          <th style="${thS};text-align:left;min-width:150px">#</th>
+          <th style="${thS}">PLANEJADO</th>
+          <th style="${thS}">REALIZADO</th>
+          <th style="${thS}">% REALIZADO</th>
+          <th style="${thS}">PROGRESSO</th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  </div>`;
+}
+
+function renderCharts(setorTotals){
+  const evolData=DATES.months.map(mk=>{
+    const days=DATES.monthMap[mk]||[];
+    let plan=0,real=0;
+    ALL_SETORES.forEach(s=>days.forEach(d=>{plan+=n(DATA[s]?.[d]?.plan);real+=n(DATA[s]?.[d]?.real);}));
+    return{name:monthLabel(mk),plan,real};
+  });
+  const bC=CONF_NAMES.map(s=>{const t=setorTotals.find(x=>x.nome===s);return{name:s.replace("Confecção ","C"),pct:t?t.pct:null};});
+  const bA=AC_NAMES.map(s=>{const t=setorTotals.find(x=>x.nome===s);return{name:s,pct:t?t.pct:null};});
+  const ranking=[...setorTotals].sort((a,b)=>(b.pct||0)-(a.pct||0));
+
+  document.getElementById("charts-area").innerHTML=`
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <div style="background:${WH};border:1px solid #e5e7eb;border-radius:8px;padding:14px;grid-column:1/-1">
+        <div style="font-size:11px;font-weight:800;color:#9ca3af;letter-spacing:0.08em;margin-bottom:10px">EVOLUÇÃO MENSAL — PLANEJADO vs REALIZADO</div>
+        <div style="position:relative;height:220px"><canvas id="chartEvol" role="img" aria-label="Evolução mensal planejado vs realizado"></canvas></div>
+      </div>
+      <div style="background:${WH};border:1px solid #e5e7eb;border-radius:8px;padding:14px">
+        <div style="font-size:11px;font-weight:800;color:#9ca3af;letter-spacing:0.08em;margin-bottom:10px">CONFECÇÕES — % REALIZADO</div>
+        <div style="position:relative;height:200px"><canvas id="chartConf" role="img" aria-label="% realizado confecções"></canvas></div>
+      </div>
+      <div style="background:${WH};border:1px solid #e5e7eb;border-radius:8px;padding:14px">
+        <div style="font-size:11px;font-weight:800;color:#9ca3af;letter-spacing:0.08em;margin-bottom:10px">AUTOCLAVES — % REALIZADO</div>
+        <div style="position:relative;height:200px"><canvas id="chartAC" role="img" aria-label="% realizado autoclaves"></canvas></div>
+      </div>
+      <div style="background:${WH};border:1px solid #e5e7eb;border-radius:8px;padding:14px;grid-column:1/-1">
+        <div style="font-size:11px;font-weight:800;color:#9ca3af;letter-spacing:0.08em;margin-bottom:10px">RANKING DE DESEMPENHO</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 24px">
+          ${ranking.map((s,i)=>`<div><div style="display:flex;justify-content:space-between;font-size:10px;font-weight:700;margin-bottom:2px"><span>${i+1}. ${s.nome}</span><span style="color:${pC(s.pct)}">${fp(s.pct)}</span></div><div style="height:6px;background:#f3f4f6;border-radius:3px;overflow:hidden"><div style="width:${s.pct===null?0:Math.min(s.pct*100,100)}%;height:100%;background:${pC(s.pct)};border-radius:3px"></div></div></div>`).join("")}
+        </div>
+      </div>
+    </div>`;
+
+  if(window._charts){window._charts.forEach(c=>{try{c.destroy();}catch(e){}});}
+  window._charts=[];
+
+  const el1=document.getElementById("chartEvol");
+  const el2=document.getElementById("chartConf");
+  const el3=document.getElementById("chartAC");
+
+  if(el1){
+    const c=new Chart(el1,{type:"bar",data:{labels:evolData.map(x=>x.name),datasets:[
+      {label:"Planejado",data:evolData.map(x=>x.plan),backgroundColor:"#d1d5db",borderRadius:2,barPercentage:0.4,categoryPercentage:0.8},
+      {label:"Realizado",data:evolData.map(x=>x.real),backgroundColor:Y,borderRadius:2,barPercentage:0.4,categoryPercentage:0.8}
+    ]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{grid:{display:false},ticks:{font:{size:10}}},y:{grid:{color:"#f3f4f6"},ticks:{font:{size:9},callback:v=>v.toLocaleString("pt-BR")}}}}});
+    window._charts.push(c);
+  }
+  const mkBar=(el,data)=>{
+    if(!el)return;
+    const colors=data.map(s=>s.pct===null?"#9ca3af":s.pct>=1?GN:s.pct>=0.8?OR:RD);
+    const c=new Chart(el,{type:"bar",data:{labels:data.map(x=>x.name),datasets:[{label:"% Real.",data:data.map(x=>x.pct===null?0:Math.round(x.pct*1000)/10),backgroundColor:colors,borderRadius:3}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{grid:{display:false},ticks:{font:{size:9},maxRotation:45}},y:{min:0,max:120,grid:{color:"#f3f4f6"},ticks:{font:{size:9},callback:v=>v+"%"}}}}});
+    window._charts.push(c);
+  };
+  mkBar(el2,bC);mkBar(el3,bA);
+}
+
+function render(){
+  const activeDays=getActiveDays();
+  const setorTotals=getSetorTotals(activeDays);
+  const confTotals=setorTotals.filter(s=>s.isConf);
+  const acTotals=setorTotals.filter(s=>!s.isConf);
+  const grandPlan=setorTotals.reduce((a,s)=>a+s.plan,0);
+  const grandReal=setorTotals.reduce((a,s)=>a+s.real,0);
+  const grandPct=grandPlan>0?grandReal/grandPlan:null;
+  const confPlan=confTotals.reduce((a,s)=>a+s.plan,0);
+  const confReal=confTotals.reduce((a,s)=>a+s.real,0);
+  const confPct=confPlan>0?confReal/confPlan:null;
+  const acPlan=acTotals.reduce((a,s)=>a+s.plan,0);
+  const acReal=acTotals.reduce((a,s)=>a+s.real,0);
+  const acPct=acPlan>0?acReal/acPlan:null;
+  const periodoLabel=viewMode==="dia"?dayLabel(selDia):viewMode==="semana"?weekLabel(selWeek):monthLabel(selMonth);
+
+  const kpis=[
+    {label:"PLAN. TOTAL",val:fmt(grandPlan),color:BK,top:BK},
+    {label:"REAL TOTAL",val:fmt(grandReal),color:pC(grandPct),top:BK},
+    {label:"% TOTAL",val:fp(grandPct),color:pC(grandPct),top:pC(grandPct)},
+    {label:"PLAN. CONFECÇÕES",val:fmt(confPlan),color:BK,top:GREEN_H},
+    {label:"REAL CONFECÇÕES",val:fmt(confReal),color:pC(confPct),top:GREEN_H},
+    {label:"% CONFECÇÕES",val:fp(confPct),color:pC(confPct),top:pC(confPct)},
+    {label:"PLAN. AUTOCLAVES",val:fmt(acPlan),color:BK,top:BLUE_H},
+    {label:"REAL AUTOCLAVES",val:fmt(acReal),color:pC(acPct),top:BLUE_H},
+    {label:"% AUTOCLAVES",val:fp(acPct),color:pC(acPct),top:pC(acPct)},
+  ];
+
+  const modeButtons=[["dia","☰ DIA"],["semana","▤ SEMANA"],["mes","▦ MÊS"]].map(([v,l])=>
+    `<button class="btn-mode" onclick="setMode('${v}')" style="border-color:${viewMode===v?BK:"#e5e7eb"};background:${viewMode===v?BK:WH};color:${viewMode===v?Y:"#6b7280"}">${l}</button>`
+  ).join("");
+  const tabButtons=[["tabela","⊞ TABELA"],["graficos","◈ GRÁFICOS"]].map(([v,l])=>
+    `<button class="btn-mode" onclick="setTab('${v}')" style="border-color:${activeTab===v?Y:"#e5e7eb"};background:${activeTab===v?Y:WH};color:${activeTab===v?BK:"#6b7280"}">${l}</button>`
+  ).join("");
+
+  document.getElementById("app").innerHTML=`
+    <!-- HEADER -->
+    <div style="background:${BK};padding:0 20px;display:flex;align-items:stretch;justify-content:space-between;min-height:56px">
+      <div style="display:flex;align-items:center;gap:12px;padding-right:24px;border-right:1px solid #333">
+        <div>
+          <div style="font-size:20px;font-weight:900;color:${WH};line-height:1">CONTI<span style="color:${Y}">TECH</span><span style="color:#444;font-size:14px"> ///</span></div>
+          <div style="font-size:8px;color:#666;letter-spacing:0.1em">POWER TRANSMISSION SOLUTIONS</div>
+        </div>
+      </div>
+      <div style="flex:1;display:flex;align-items:center;justify-content:center">
+        <div style="text-align:center">
+          <div style="font-size:15px;font-weight:900;color:${WH};letter-spacing:0.04em">CONTROLE DE PRODUÇÃO — <span style="color:${Y}">CONFECÇÕES &amp; AUTOCLAVES</span></div>
+          <div style="font-size:9px;color:#777;letter-spacing:0.08em">01/06/2026 → 31/12/2026 · 214 dias · 31 semanas · 7 meses</div>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;padding-left:24px;border-left:1px solid #333">
+        <div style="background:#111;border:1px solid ${Y};border-radius:5px;padding:5px 12px;text-align:center">
+          <div style="font-size:8px;color:#666;letter-spacing:0.1em">ATUALIZADO EM</div>
+          <div style="font-size:11px;font-weight:800;color:${Y};letter-spacing:0.04em" id="clock">${getNow()}</div>
+        </div>
+      </div>
+    </div>
+    <!-- Faixa amarela -->
+    <div style="height:4px;background:repeating-linear-gradient(90deg,${Y} 0,${Y} 20px,${BK} 20px,${BK} 24px)"></div>
+
+    <div style="padding:10px 18px;display:flex;flex-direction:column;gap:10px">
+      <!-- KPI CARDS -->
+      <div style="display:grid;grid-template-columns:repeat(9,1fr);gap:8px">
+        ${kpis.map((k,i)=>`<div style="background:${WH};border:1px solid #e5e7eb;border-top:3px solid ${k.top};border-radius:6px;padding:8px 12px">
+          <div style="font-size:8px;font-weight:800;letter-spacing:0.08em;color:#9ca3af;margin-bottom:3px;line-height:1.3">${k.label}</div>
+          <div style="font-size:${i%3===2?20:16}px;font-weight:900;color:${k.color};line-height:1">${k.val}</div>
+          <div style="font-size:8px;color:#bbb;margin-top:2px">${periodoLabel}</div>
+        </div>`).join("")}
+      </div>
+
+      <!-- CONTROLES -->
+      <div style="background:${WH};border:1px solid #e5e7eb;border-radius:8px;padding:8px 14px;display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap">
+        <div style="display:flex;gap:3px;align-self:center">${modeButtons}</div>
+        <div style="width:1px;background:#e5e7eb;align-self:stretch"></div>
+        <div style="display:flex;gap:3px;align-self:center">${tabButtons}</div>
+        <div style="width:1px;background:#e5e7eb;align-self:stretch"></div>
+        <div style="flex:1;min-width:0;display:flex;gap:3px;flex-wrap:wrap;align-self:center" id="period-picker">${periodPickerHTML()}</div>
+        <div style="align-self:center;margin-left:auto;display:flex;gap:6px">
+          <button onclick="exportCSV()" style="padding:5px 12px;font-family:inherit;font-weight:800;font-size:10px;letter-spacing:0.06em;cursor:pointer;border:1px solid #e5e7eb;background:#f9fafb;color:#374151;border-radius:4px">⬇ EXPORTAR CSV</button>
+          <button onclick="clearData()" style="padding:5px 12px;font-family:inherit;font-weight:800;font-size:10px;letter-spacing:0.06em;cursor:pointer;border:1px solid #fee2e2;background:#fff5f5;color:#dc2626;border-radius:4px">✕ LIMPAR DADOS</button>
+        </div>
+      </div>
+
+      <!-- CONTEÚDO PRINCIPAL -->
+      ${activeTab==="tabela"?`
+        <div style="display:flex;flex-direction:column;gap:10px">
+          ${tableGroupHTML(confTotals,GREEN_H,"CONFECÇÕES",activeDays,periodoLabel)}
+          ${tableGroupHTML(acTotals,BLUE_H,"AUTOCLAVES",activeDays,periodoLabel)}
+        </div>
+      `:`<div id="charts-area"></div>`}
+
+      <!-- GAUGES -->
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">
+        <div style="background:${WH};border:1px solid #e5e7eb;border-radius:8px;padding:14px">
+          <div style="font-size:11px;font-weight:800;color:#9ca3af;letter-spacing:0.08em;margin-bottom:8px">DESEMPENHO GERAL</div>
+          <div style="display:flex;flex-direction:column;align-items:center">${gaugeHTML(grandPct)}</div>
+          <div style="margin-top:6px;font-size:10px;color:#6b7280;text-align:center">${fmt(grandReal)} / ${fmt(grandPlan)} pcs</div>
+        </div>
+        <div style="background:${WH};border:1px solid #e5e7eb;border-top:3px solid ${GREEN_H};border-radius:8px;padding:14px">
+          <div style="font-size:11px;font-weight:800;color:#9ca3af;letter-spacing:0.08em;margin-bottom:8px">CONFECÇÕES</div>
+          <div style="display:flex;flex-direction:column;align-items:center">${gaugeHTML(confPct)}</div>
+          <div style="margin-top:6px;font-size:10px;color:#6b7280;text-align:center">${fmt(confReal)} / ${fmt(confPlan)} pcs</div>
+        </div>
+        <div style="background:${WH};border:1px solid #e5e7eb;border-top:3px solid ${BLUE_H};border-radius:8px;padding:14px">
+          <div style="font-size:11px;font-weight:800;color:#9ca3af;letter-spacing:0.08em;margin-bottom:8px">AUTOCLAVES</div>
+          <div style="display:flex;flex-direction:column;align-items:center">${gaugeHTML(acPct)}</div>
+          <div style="margin-top:6px;font-size:10px;color:#6b7280;text-align:center">${fmt(acReal)} / ${fmt(acPlan)} pcs</div>
+        </div>
+      </div>
+
+      <!-- LEGENDA -->
+      <div style="background:${WH};border:1px solid #e5e7eb;border-radius:8px;padding:10px 16px;display:flex;gap:20px;align-items:center;flex-wrap:wrap">
+        <span style="font-size:9px;font-weight:800;color:#9ca3af;letter-spacing:0.08em">LEGENDA:</span>
+        ${[["≥ 100%","#dcfce7",GN,"Meta atingida"],["80–99%","#fef3c7",OR,"Atenção"],["< 80%","#fee2e2",RD,"Abaixo da meta"]].map(([l,bg,c,d])=>
+          `<div style="display:flex;align-items:center;gap:6px"><div style="width:14px;height:14px;background:${bg};border:1px solid ${c};border-radius:3px"></div><span style="font-size:10px;font-weight:700;color:${c}">${l}</span><span style="font-size:9px;color:#9ca3af">${d}</span></div>`
+        ).join("")}
+      </div>
+
+      <div style="text-align:center;font-size:9px;color:#bbb;padding:6px 0">
+        © ContiTech Power Transmission Solutions · Dados salvos automaticamente no navegador
+      </div>
+    </div>
+  `;
+
+  if(activeTab==="graficos"){
+    renderCharts(setorTotals);
+  }
+}
+
+window.updateData=function(setor,day,field,val){
+  if(!DATA[setor])DATA[setor]={};
+  if(!DATA[setor][day])DATA[setor][day]={plan:"",real:""};
+  DATA[setor][day][field]=val;
+  saveData();
+  // Atualizar apenas KPIs sem re-render completo
+  const activeDays=getActiveDays();
+  const setorTotals=getSetorTotals(activeDays);
+  const confTotals=setorTotals.filter(s=>s.isConf);
+  const acTotals=setorTotals.filter(s=>!s.isConf);
+  const grandPlan=setorTotals.reduce((a,s)=>a+s.plan,0);
+  const grandReal=setorTotals.reduce((a,s)=>a+s.real,0);
+  const grandPct=grandPlan>0?grandReal/grandPlan:null;
+  const confPlan=confTotals.reduce((a,s)=>a+s.plan,0);
+  const confReal=confTotals.reduce((a,s)=>a+s.real,0);
+  const confPct=confPlan>0?confReal/confPlan:null;
+  const acPlan=acTotals.reduce((a,s)=>a+s.plan,0);
+  const acReal=acTotals.reduce((a,s)=>a+s.real,0);
+  const acPct=acPlan>0?acReal/acPlan:null;
+};
+
+window.setMode=function(m){viewMode=m;render();};
+window.setTab=function(t){activeTab=t;render();};
+window.setPeriod=function(type,val){
+  if(type==="dia")selDia=val;
+  else if(type==="semana")selWeek=val;
+  else selMonth=val;
+  render();
+};
+
+window.exportCSV=function(){
+  const activeDays=getActiveDays();
+  const rows=["Setor,Data,Planejado,Realizado,%Realizado"];
+  ALL_SETORES.forEach(s=>{
+    activeDays.forEach(d=>{
+      const p=n(DATA[s]?.[d]?.plan);
+      const r=n(DATA[s]?.[d]?.real);
+      const pct=p>0?(r/p*100).toFixed(1):"";
+      if(p||r) rows.push(`"${s}",${d},${p||""},${r||""},${pct}`);
+    });
+  });
+  const blob=new Blob([rows.join("\n")],{type:"text/csv;charset=utf-8;"});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement("a");a.href=url;a.download="producao_contitech.csv";a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+
+window.clearData=function(){
+  if(confirm("Limpar todos os dados inseridos? Esta ação não pode ser desfeita.")){
+    DATA=emptyData();
+    saveData();
+    render();
+  }
+};
+
+render();
+setInterval(()=>{const el=document.getElementById("clock");if(el)el.textContent=getNow();},60000);
+</script>
+</body>
+</html>
